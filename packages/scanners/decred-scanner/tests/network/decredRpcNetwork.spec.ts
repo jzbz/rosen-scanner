@@ -256,6 +256,25 @@ describe('DecredRpcNetwork', () => {
       await expect(
         network.getBlockTxs(testData.hash101Approve, 100),
       ).rejects.toThrow('missing or empty rawtx');
+
+      // Target block lost approval mid-scan (confirmations < 2, including 1, -1, or missing)
+      mockRpcSequence([
+        { result: testData.header101Approve },
+        { result: { ...testData.verboseBlock100, confirmations: 1 } },
+        { result: testData.header101Approve },
+        { result: { ...testData.verboseBlock100, confirmations: -1 } },
+        { result: testData.header101Approve },
+        { result: { ...testData.verboseBlock100, confirmations: undefined } },
+      ]);
+      await expect(
+        network.getBlockTxs(testData.hash101Approve, 100),
+      ).rejects.toThrow('lost main-chain approval mid-scan');
+      await expect(
+        network.getBlockTxs(testData.hash101Approve, 100),
+      ).rejects.toThrow('lost main-chain approval mid-scan');
+      await expect(
+        network.getBlockTxs(testData.hash101Approve, 100),
+      ).rejects.toThrow('lost main-chain approval mid-scan');
     });
   });
 });

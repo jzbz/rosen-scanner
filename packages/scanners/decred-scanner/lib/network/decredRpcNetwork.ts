@@ -227,6 +227,15 @@ export class DecredRpcNetwork extends AbstractNetworkConnector<DecredRpcTransact
           `Target block [${targetBlock.hash}] height [${targetBlock.height}] does not match expected height [${votingHeader.height - 1}]`,
         );
       }
+      if (
+        typeof targetBlock.confirmations !== 'number' ||
+        !Number.isFinite(targetBlock.confirmations) ||
+        targetBlock.confirmations < 2
+      ) {
+        throw new Error(
+          `Target block [${targetBlock.hash}] lost main-chain approval mid-scan (confirmations: ${targetBlock.confirmations})`,
+        );
+      }
 
       if (!Array.isArray(targetBlock.rawtx) || targetBlock.rawtx.length === 0) {
         throw new Error(

@@ -12,6 +12,14 @@ import {
 } from '../types';
 
 const MAX_CONCURRENT_TX_FETCHES = 8;
+const HEX_HASH_REGEX = /^[0-9a-f]{64}$/i;
+
+const assertHexHash = (value: string, label: string): string => {
+  if (typeof value !== 'string' || !HEX_HASH_REGEX.test(value)) {
+    throw new Error(`Invalid Decred ${label} [${value}]`);
+  }
+  return value;
+};
 
 const assertValidHeaderFields = (
   header: DecredBlockHeader,
@@ -155,6 +163,7 @@ export class DecredDcrdataNetwork extends AbstractNetworkConnector<DecredDcrdata
     height?: number,
   ): Promise<Array<DecredDcrdataTransaction>> => {
     try {
+      assertHexHash(blockHash, 'voting block hash');
       // Must query /verbose (never /header by hash, which resolves by height to main chain)
       const votingBlock = (
         await this.client.get<DecredBlockHeader>(
@@ -196,7 +205,10 @@ export class DecredDcrdataNetwork extends AbstractNetworkConnector<DecredDcrdata
         );
       }
 
-      const targetBlockHash = votingBlock.previousblockhash;
+      const targetBlockHash = assertHexHash(
+        votingBlock.previousblockhash,
+        'target block hash',
+      );
       const blockTxs = (
         await this.client.get<DecredDcrdataBlockTxs>(
           `/api/block/hash/${targetBlockHash}/tx`,
@@ -216,54 +228,63 @@ export class DecredDcrdataNetwork extends AbstractNetworkConnector<DecredDcrdata
         regularTxIds.length,
       );
       let nextIdx = 0;
+      let failed = false;
       const workerCount = Math.min(
         MAX_CONCURRENT_TX_FETCHES,
         regularTxIds.length,
       );
       await Promise.all(
         Array.from({ length: workerCount }, async () => {
-          while (nextIdx < regularTxIds.length) {
+          while (!failed && nextIdx < regularTxIds.length) {
             const currentIdx = nextIdx++;
             const txId = regularTxIds[currentIdx];
-            if (typeof txId !== 'string' || txId.length === 0) {
-              throw new Error(
-                `Target block [${targetBlockHash}] contained invalid txId at regular index [${currentIdx + 1}]`,
-              );
-            }
-            const tx = (
-              await this.client.get<DecredDcrdataTransaction>(`/api/tx/${txId}`)
-            ).data;
-            if (
-              !tx ||
-              typeof tx.txid !== 'string' ||
-              tx.txid.toLowerCase() !== txId.toLowerCase()
-            ) {
-              throw new Error(
-                `Transaction id mismatch [expected ${txId}, received ${tx?.txid}]`,
-              );
-            }
-            if (
-              typeof tx.confirmations !== 'number' ||
-              !Number.isFinite(tx.confirmations) ||
-              tx.confirmations < 1
-            ) {
-              throw new Error(
-                `Transaction [${txId}] lost confirmation mid-scan (confirmations: ${tx.confirmations})`,
-              );
-            }
-            if (
-              typeof tx.block?.blockhash !== 'string' ||
-              tx.block.blockhash.toLowerCase() !== targetBlockHash.toLowerCase()
-            ) {
-              throw new Error(
-                `Transaction [${txId}] blockhash [${tx.block?.blockhash}] does not match target block [${targetBlockHash}]`,
-              );
-            }
-            if (
-              tx.tree === 0 &&
-              !tx.vin?.some((vin) => Boolean(vin.coinbase))
-            ) {
-              fetched[currentIdx] = tx;
+            try {
+              if (typeof txId !== 'string' || !HEX_HASH_REGEX.test(txId)) {
+                throw new Error(
+                  `Target block [${targetBlockHash}] contained invalid txId at regular index [${currentIdx + 1}]`,
+                );
+              }
+              const tx = (
+                await this.client.get<DecredDcrdataTransaction>(
+                  `/api/tx/${txId}`,
+                )
+              ).data;
+              if (
+                !tx ||
+                typeof tx.txid !== 'string' ||
+                tx.txid.toLowerCase() !== txId.toLowerCase()
+              ) {
+                throw new Error(
+                  `Transaction id mismatch [expected ${txId}, received ${tx?.txid}]`,
+                );
+              }
+              if (
+                typeof tx.confirmations !== 'number' ||
+                !Number.isFinite(tx.confirmations) ||
+                tx.confirmations < 2
+              ) {
+                throw new Error(
+                  `Transaction [${txId}] lost confirmation mid-scan (confirmations: ${tx.confirmations})`,
+                );
+              }
+              if (
+                typeof tx.block?.blockhash !== 'string' ||
+                tx.block.blockhash.toLowerCase() !==
+                  targetBlockHash.toLowerCase()
+              ) {
+                throw new Error(
+                  `Transaction [${txId}] blockhash [${tx.block?.blockhash}] does not match target block [${targetBlockHash}]`,
+                );
+              }
+              if (
+                tx.tree === 0 &&
+                !tx.vin?.some((vin) => Boolean(vin.coinbase))
+              ) {
+                fetched[currentIdx] = tx;
+              }
+            } catch (err) {
+              failed = true;
+              throw err;
             }
           }
         }),

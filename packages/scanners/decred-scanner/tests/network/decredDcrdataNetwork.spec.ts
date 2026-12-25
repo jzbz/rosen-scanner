@@ -205,6 +205,73 @@ describe('DecredDcrdataNetwork', () => {
       await expect(
         network.getBlockTxs(testData.hash101Approve, 100),
       ).rejects.toThrow('missing or non-integer votebits');
+
+      // Target block tx with confirmations === 1 (unvoted tip / reorged) must reject
+      getMock
+        .mockResolvedValueOnce({ data: testData.header101Approve })
+        .mockResolvedValueOnce({ data: testData.dcrdataBlock100Txs })
+        .mockResolvedValueOnce({
+          data: { ...testData.regularDcrdataTx, confirmations: 1 },
+        });
+      await expect(
+        network.getBlockTxs(testData.hash101Approve, 100),
+      ).rejects.toThrow('lost confirmation mid-scan');
+
+      // Non-hex / path-traversal blockHash or txId must fail before hitting client.get
+      getMock.mockClear();
+      await expect(network.getBlockTxs('../best', 100)).rejects.toThrow(
+        'Invalid Decred voting block hash',
+      );
+      expect(getMock).not.toHaveBeenCalled();
+
+      getMock
+        .mockResolvedValueOnce({ data: testData.header101Approve })
+        .mockResolvedValueOnce({
+          data: { tx: [testData.coinbaseTxId, '../bad-txid'] },
+        });
+      await expect(
+        network.getBlockTxs(testData.hash101Approve, 100),
+      ).rejects.toThrow('contained invalid txId');
+      expect(getMock).toHaveBeenCalledTimes(2);
+    });
+
+    /**
+     * @target `DecredDcrdataNetwork.getBlockTxs` should stop issuing further tx fetches after the first worker fails
+     * @dependencies
+     * - mocked axios get
+     * @scenario
+     * - return 20 regular tx ids where the first tx request fails immediately
+     * @expected
+     * - rejects and sibling workers cancel before fetching the remaining queued tx ids
+     */
+    it('should short-circuit worker pool after the first tx fetch fails', async () => {
+      const regularIds = Array.from({ length: 20 }, (_, i) =>
+        i.toString(16).padStart(64, 'a'),
+      );
+      getMock.mockImplementation(async (path: string) => {
+        if (path === `/api/block/hash/${testData.hash101Approve}/verbose`) {
+          return { data: testData.header101Approve };
+        }
+        if (path === `/api/block/hash/${testData.hash100}/tx`) {
+          return { data: { tx: [testData.coinbaseTxId, ...regularIds] } };
+        }
+        if (path === `/api/tx/${regularIds[0]}`) {
+          throw new Error('boom');
+        }
+        await Promise.resolve();
+        const txId = path.replace('/api/tx/', '');
+        return {
+          data: { ...testData.regularDcrdataTx, txid: txId },
+        };
+      });
+
+      await expect(
+        network.getBlockTxs(testData.hash101Approve, 100),
+      ).rejects.toThrow('boom');
+      const txCalls = getMock.mock.calls.filter(([path]) =>
+        String(path).startsWith('/api/tx/'),
+      );
+      expect(txCalls.length).toBeLessThanOrEqual(8);
     });
   });
 });
